@@ -1,0 +1,10 @@
+# compiled tasks
+build/
+*.o
+a.out
+
+# task2 output file and Python caches
+task2/output.txt
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/

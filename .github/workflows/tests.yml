@@ -1,0 +1,29 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  cpu-tasks:
+    name: Build and test CPU tasks (pthreads, OpenMP, MPI)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Install OpenMPI
+        run: sudo apt-get update && sudo apt-get install -y openmpi-bin libopenmpi-dev
+      - name: Build and run the test suite
+        run: make test
+
+  cuda-tasks:
+    name: Compile CUDA tasks (no GPU on the runner)
+    runs-on: ubuntu-latest
+    container: nvidia/cuda:12.6.3-devel-ubuntu24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Install make
+        run: apt-get update && apt-get install -y make
+      - name: Compile every CUDA task
+        run: make cuda
