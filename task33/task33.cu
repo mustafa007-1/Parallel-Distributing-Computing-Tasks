@@ -25,6 +25,20 @@ __global__ void atomicSum(const int *d_in, int *global_sum, int N) {
     if (i < N) atomicAdd(global_sum, d_in[i]);
 }
 
+// METHOD A2: the same one-atomic-per-thread idea, with the compiler's shortcut switched off.
+// nvcc quietly optimizes Method A: because every thread provably targets the same address, it sums
+// each warp with shuffles first and issues ONE atomic per warp (in the SASS: 5 SHFL.BFLY + 1 RED).
+// Here the address depends on the data (the values are 0-99, so (v < 0) is always 0 and every
+// thread still adds to global_sum[0]), which the compiler cannot prove is the same for the whole
+// warp -- so every thread really performs its own atomic and the threads wait in line.
+__global__ void atomicSumPerThread(const int *d_in, int *global_sum, int N) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < N) {
+        int v = d_in[i];
+        atomicAdd(&global_sum[v < 0], v);
+    }
+}
+
 // METHOD B: the lab's warp shuffle reduction (one partial sum per block)
 __global__ void warpReduceSum(const int *d_in, int *d_out, int N) {
     // 1. Load data into a register (threads past the end contribute 0)
@@ -70,7 +84,7 @@ int main() {
     // 2. Allocate GPU memory and copy the array to the device
     int *d_in, *d_sum, *d_blockSums;
     CHECK(cudaMalloc(&d_in, N * sizeof(int)));
-    CHECK(cudaMalloc(&d_sum, sizeof(int)));
+    CHECK(cudaMalloc(&d_sum, 2 * sizeof(int)));        // [1] only for Method A2's index
     CHECK(cudaMalloc(&d_blockSums, blocks * sizeof(int)));
     CHECK(cudaMemcpy(d_in, h_in, N * sizeof(int), cudaMemcpyHostToDevice));
 
@@ -83,7 +97,7 @@ int main() {
     float atomicMs = 0.0f;
     int atomicResult = 0;
     for (int r = 0; r <= REPEAT; r++) {                        // r = 0 is the warm-up
-        CHECK(cudaMemset(d_sum, 0, sizeof(int)));              // counter must start at 0
+        CHECK(cudaMemset(d_sum, 0, 2 * sizeof(int)));          // counter must start at 0
         CHECK(cudaEventRecord(start));
         atomicSum<<<blocks, THREADS>>>(d_in, d_sum, N);
         CHECK(cudaEventRecord(stop));
@@ -94,6 +108,22 @@ int main() {
     }
     atomicMs /= REPEAT;
     CHECK(cudaMemcpy(&atomicResult, d_sum, sizeof(int), cudaMemcpyDeviceToHost));
+
+    // 3b. METHOD A2: one real atomic per thread (no compiler aggregation)
+    float perThreadMs = 0.0f;
+    int perThreadResult = 0;
+    for (int r = 0; r <= REPEAT; r++) {
+        CHECK(cudaMemset(d_sum, 0, 2 * sizeof(int)));
+        CHECK(cudaEventRecord(start));
+        atomicSumPerThread<<<blocks, THREADS>>>(d_in, d_sum, N);
+        CHECK(cudaEventRecord(stop));
+        CHECK(cudaEventSynchronize(stop));
+        CHECK(cudaGetLastError());
+        CHECK(cudaEventElapsedTime(&ms, start, stop));
+        if (r > 0) perThreadMs += ms;
+    }
+    perThreadMs /= REPEAT;
+    CHECK(cudaMemcpy(&perThreadResult, d_sum, sizeof(int), cudaMemcpyDeviceToHost));
 
     // 4. METHOD B: warp shuffle kernel -> block sums, then the CPU adds the block sums
     float shuffleMs = 0.0f;
@@ -121,14 +151,20 @@ int main() {
     printf("%-40s %12.3f %14lld %8s\n", "CPU sequential loop (reference)", cpuMs, cpuSum, "-");
     printf("%-40s %12.3f %14d %8s\n", "A) atomicAdd on one global counter", atomicMs,
            atomicResult, atomicResult == cpuSum ? "PASSED" : "FAILED");
+    printf("%-40s %12.3f %14d %8s\n", "A2) atomicAdd, one per thread", perThreadMs,
+           perThreadResult, perThreadResult == cpuSum ? "PASSED" : "FAILED");
     printf("%-40s %12.3f %14lld %8s\n", "B) Warp shuffle kernel (block sums)", shuffleMs,
            shuffleResult, shuffleResult == cpuSum ? "PASSED" : "FAILED");
     printf("   + copy %d block sums back & CPU add %8.3f\n", blocks, finishMs);
-    printf("\nBoth methods give the same sum: %s\n",
-           (atomicResult == shuffleResult && shuffleResult == cpuSum) ? "YES" : "NO");
-    printf("Speedup of warp shuffle over atomicAdd (kernels): %.2fx\n", atomicMs / shuffleMs);
-    printf("Speedup including the CPU finishing step:         %.2fx\n",
-           atomicMs / (shuffleMs + finishMs));
+    printf("\nAll methods give the same sum: %s\n",
+           (atomicResult == shuffleResult && perThreadResult == shuffleResult &&
+            shuffleResult == cpuSum) ? "YES" : "NO");
+    printf("Speedup of B over A  (atomicAdd as compiled, 1 atomic per warp):  %.2fx\n",
+           atomicMs / shuffleMs);
+    printf("Speedup of B over A2 (1 atomic per thread, threads wait in line): %.2fx\n",
+           perThreadMs / shuffleMs);
+    printf("Speedup of B over A2, including the CPU finishing step:            %.2fx\n",
+           perThreadMs / (shuffleMs + finishMs));
 
     CHECK(cudaEventDestroy(start));
     CHECK(cudaEventDestroy(stop));
