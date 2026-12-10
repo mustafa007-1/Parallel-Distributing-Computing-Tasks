@@ -134,13 +134,23 @@ Reference (Tesla T4, `notebooks/Lab11_Atomics_and_Streams.ipynb`):
 
 ### Lab 13 — Warp Shuffles & Dynamic Parallelism
 - **`task33.cu`:** Sum of 10,000,000 ints:
-  - **Method A:** every thread does `atomicAdd` on one global counter.
+  - **Method A:** every thread does `atomicAdd` on one global counter (A2: the same with the compiler's warp aggregation prevented).
   - **Method B:** the warp-shuffle reduction (`__shfl_down_sync`, offsets 16 → 1, then warp sums through shared memory), followed by a CPU sum of the block results.
 
   Both are timed with `cudaEvent` and checked to give the same total as a CPU loop.
 - **`task34.cu`:** 1024 × 1024 matrix multiplication with 16 × 16 blocks, `matMulNormal` vs `matMulReadOnly` (`__ldg()` on B, through the read-only cache). Prints both times and the speedup, and verifies every element against a CPU multiplication. On the T4 the read-only cache and L1 are the same hardware, so expect a speedup close to 1×.
 - **`task35.cu`:** Extra (Section C of the lab notes): dynamic parallelism. A parent kernel launches child grids sized from data known only at run time. Built with `-rdc=true -lcudadevrt`.
 
-The tasks for Labs 8, 9 and 13 check their own results (PASSED / FAILED). Run them on a GPU (for example with the Colab notebook) for timings; `notebooks/Lab13_Warp_Shuffles_and_ReadOnly_Cache.ipynb` is the Lab 13 solution notebook.
+`task33` also has a Method A2. nvcc quietly turns Method A's `atomicAdd` to a single address into a warp shuffle reduction plus one atomic per warp (5 `SHFL.BFLY` + 1 `RED` in the SASS). A2 uses an address the compiler cannot prove is uniform, so every thread really performs its own atomic.
+
+Reference (Tesla T4, `notebooks/Lab13_Warp_Shuffles_and_ReadOnly_Cache.ipynb`):
+
+| Task | Result |
+|---|---|
+| Warp shuffle vs atomics | all sums 494,911,821 (PASSED); shuffle 0.346 ms vs one atomic per thread 13.710 ms (39.59×, or 24.56× including the CPU finishing step); atomicAdd as compiled 0.465 ms (1.34×) |
+| `__ldg` | normal 3.848 ms vs `__ldg` 4.324 ms (0.89×): no gain, because on the T4 the read-only cache and L1 are the same hardware |
+| Dynamic parallelism | 4 child grids launched from the GPU wrote all 152 elements (PASSED) |
+
+The Lab 8 and 9 tasks check their own results (PASSED / FAILED); run them on a GPU (for example with the Colab notebook) for timings.
 
 Compiled programs go to `build/`, which is excluded from version control.
